@@ -1,0 +1,7 @@
+config.json
+config.properties
+.venv/
+__pycache__/
+lib/*.jar
+*.class
+target/

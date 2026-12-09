@@ -16,6 +16,7 @@ byggd för att lära sig hela kursen på 7 dagar inför den skriftliga tentan **
 | **Experiments** | JOIN visualiser, referential integrity lab, normalisation stepper, NULL traps, SQL injection lab, bank transaction simulator, index speed lab |
 | **SQL Playground** | Free SQL against SchoolDB, FootballDB, BankDB and SupportStudyDB |
 | **Exam prep** | Sample exam with model answers, quiz bank, SV⇄EN flashcards, cheat sheet |
+| **Projects** | 3 guided projects (Library – Python, Web shop – Java/JDBC, Cinema – Python) with checked steps and real programs in `projects/`, plus a **My assignment studio** that checks your own submission against the 14 requirements and exports `project.sql` + `REPORT.md` |
 | **Project helper** | The 14 project requirements, a runnable example project (gym booking) and a Python template |
 
 ## How it works

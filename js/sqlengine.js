@@ -115,12 +115,13 @@
     f('UCASE', (s) => (s === null ? null : String(s).toUpperCase()));
   }
 
-  function fresh() {
-    const state = { currentDb: 'SchoolDB', procs: {}, inTx: false };
+  // fresh({ empty: true }) = no course databases (used by the "My assignment" studio)
+  function fresh(opts) {
+    const state = { currentDb: opts && opts.empty ? 'MyProjectDB' : 'SchoolDB', procs: {}, inTx: false };
     const db = new SQL.Database();
     registerFunctions(db, state);
     db.exec('PRAGMA foreign_keys = ON;');
-    db.exec(window.SEED_SQL);
+    if (!(opts && opts.empty)) db.exec(window.SEED_SQL);
     return { db, state };
   }
 

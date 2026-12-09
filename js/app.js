@@ -112,7 +112,7 @@
     const useMysql = () => !opts.onRun && (opts.forceMysql || (App.mode === 'mysql' && !opts.sandboxOnly));
     const badge = document.createElement('span'); badge.className = 'engine-badge';
     const drawBadge = () => {
-      const m = useMysql();
+      const m = useMysql() || (opts.dynamicEngine && App.mode === 'mysql');
       badge.className = 'engine-badge' + (m ? ' mysql' : '');
       badge.textContent = m ? `🐬 MySQL${opts.label ? ' · ' + opts.label : ''}` : (opts.onRun && App.mode === 'mysql' ? (sv ? '🧪 Rättas i sandlådan' : '🧪 Checked in sandbox') : '🧪 Sandbox');
     };
@@ -129,7 +129,7 @@
       }
       const ok = await App.ready;
       if (!ok) { out.innerHTML = `<div class="warn">${t('engine_fail')}</div>`; return; }
-      const res = opts.onRun ? opts.onRun(ta.value) : Engine.run(getCtx(), ta.value);
+      const res = opts.onRun ? await opts.onRun(ta.value) : Engine.run(getCtx(), ta.value);
       out.innerHTML = App.renderResults(res);
     };
     wrap.querySelector('.run').onclick = run;
@@ -145,7 +145,7 @@
       await App.ready; (opts.onResetDb || App.resetShared)(); out.innerHTML = `<div class="res"><div class="msg ok">✓ ${sv ? 'Databasen återställd till startläget.' : 'Database reset to the starting state.'}</div></div>`;
     };
     // in MySQL mode, workshop editors get an extra "try it for real" button (not graded)
-    if (opts.onRun) {
+    if (opts.onRun && !opts.dynamicEngine) {
       const b = document.createElement('button'); b.className = 'btn'; b.textContent = sv ? '🐬 Prova på MySQL' : '🐬 Try on MySQL';
       const vis = () => { b.style.display = App.mode === 'mysql' ? '' : 'none'; };
       vis(); document.addEventListener('mode-changed', vis);
@@ -195,7 +195,8 @@
     { g: t('nav_learn'), items: [['#/lessons', '📖', t('nav_lessons')], ...LESSONS.map((l) => [`#/lesson/${l.id}`, '', `${l.num}. ${L(l.title)}`, 'read:' + l.id])] },
     { g: t('nav_practice'), items: [['#/workshops', '🛠️', t('nav_workshops')], ['#/experiments', '🧪', t('nav_experiments')], ['#/playground', '💻', t('nav_playground')]] },
     { g: t('nav_exam'), items: [['#/exam', '📝', t('nav_mock')], ['#/quiz', '❓', t('nav_quiz')], ['#/flashcards', '🃏', t('nav_flash')], ['#/cheatsheet', '📋', t('nav_cheat')]] },
-    { g: t('nav_more'), items: [['#/mysql', '🐬', 'Docker & DBeaver'], ['#/project', '🎓', t('nav_project')]] },
+    { g: App.lang === 'sv' ? 'Projekt' : 'Projects', items: [['#/projects', '🧱', App.lang === 'sv' ? 'Guidade projekt' : 'Guided projects'], ...GUIDED.map((p) => [`#/gp/${p.id}`, '', `${p.icon} ${L(p.title)}`]), ['#/studio', '🎓', App.lang === 'sv' ? 'Mitt projekt (studio)' : 'My assignment (studio)'], ['#/project', '📌', t('nav_project')]] },
+    { g: t('nav_more'), items: [['#/mysql', '🐬', 'Docker & DBeaver']] },
   ];
   function renderNav() {
     const sb = document.getElementById('sidebar');
@@ -253,6 +254,7 @@
         ${tile('#/quiz', '❓', t('nav_quiz'), sv ? `${QUIZ.length} flervalsfrågor med förklaringar.` : `${QUIZ.length} multiple-choice questions with explanations.`)}
         ${tile('#/flashcards', '🃏', t('nav_flash'), sv ? `${FLASHCARDS.length} begrepp svenska ⇄ engelska.` : `${FLASHCARDS.length} terms Swedish ⇄ English.`)}
         ${tile('#/playground', '💻', t('nav_playground'), sv ? 'Fri SQL mot SchoolDB, FootballDB, BankDB och SupportStudyDB.' : 'Free SQL against SchoolDB, FootballDB, BankDB and SupportStudyDB.')}
+        ${tile('#/projects', '🧱', sv ? 'Projekt' : 'Projects', sv ? '3 guidade projekt (Python, Java) + studion där du bygger din egen inlämning.' : '3 guided projects (Python, Java) + the studio where you build your own submission.')}
         ${tile('#/project', '🎓', t('nav_project'), sv ? 'De 14 kraven, ett färdigt exempelprojekt och presentationstips.' : 'The 14 requirements, a ready example project and presentation tips.')}
       </div>
       <div class="note" style="margin-top:20px">${sv ? '🗓️ Viktiga datum: <b>13 dec 23:59</b> projektinlämning · <b>14 dec</b> presentation · <b>16 dec</b> skriftlig slutexamination.' : '🗓️ Key dates: <b>13 Dec 23:59</b> project submission · <b>14 Dec</b> presentation · <b>16 Dec</b> written final exam.'}</div>
@@ -326,8 +328,10 @@
     } else if (ex.check === 'error') {
       verdict = user.res.some((r) => r.type === 'error') ? { ok: true, msg: t('err_expected_ok') } : { ok: false, msg: t('err_expected_no') };
     } else if (ex.check && ex.check.verify) {
-      const s1 = freshRun(ex, ex.solution); const sigE = signature(Engine.run(s1.ctx, ex.check.verify));
-      const sigU = signature(Engine.run(user.ctx, ex.check.verify));
+      // run every verify statement on its own, so one expected error doesn't skip the remaining rule tests
+      const runVerify = (ctx) => Engine.split(ex.check.verify).flatMap((s) => Engine.run(ctx, s));
+      const s1 = freshRun(ex, ex.solution); const sigE = signature(runVerify(s1.ctx));
+      const sigU = signature(runVerify(user.ctx));
       verdict = sigE === sigU ? { ok: true, msg: t('verify_ok') } : { ok: false, msg: t('verify_no') };
     }
     // some tasks also require a value to be visible in the user's own output (e.g. the balance INSIDE a transaction)
@@ -346,7 +350,7 @@
     const kind = ex.kind || 'sql';
     const div = document.createElement('div'); div.className = 'ex'; div.id = 'ex-' + ex.id;
     const kindPill = { sql: 'SQL', blanks: sv ? 'Luckor' : 'Blanks', theory: sv ? 'Teori' : 'Theory', run: sv ? 'Kör & förklara' : 'Run & explain' }[kind];
-    div.innerHTML = `<div class="head"><h3>${L(ex.title)}</h3>${ex.src ? `<span class="pill">${ex.src}</span>` : ''}<span class="pill accent">${kindPill}</span>${ex.exam ? `<span class="pill warn">${sv ? 'Tenta' : 'Exam'}</span>` : ''}<span class="status">${done ? '<span class="pill good">✓ ' + t('done') + '</span>' : ''}</span></div><div class="body"><p>${L(ex.task)}</p></div>`;
+    div.innerHTML = `<div class="head"><h3>${L(ex.title)}</h3>${ex.src ? `<span class="pill">${ex.src}</span>` : ''}<span class="pill accent">${kindPill}</span>${ex.exam ? `<span class="pill warn">${sv ? 'Tenta' : 'Exam'}</span>` : ''}${(ex.req || []).map((r) => `<span class="pill good" title="${sv ? 'Krav' : 'Requirement'} ${r}">${sv ? 'Krav' : 'Req'} ${r}</span>`).join('')}<span class="status">${done ? '<span class="pill good">✓ ' + t('done') + '</span>' : ''}</span></div><div class="body"><p>${L(ex.task)}</p></div>`;
     const body = div.querySelector('.body');
     const setDone = (v) => { store.mark('ws', ex.id, v); div.querySelector('.status').innerHTML = v ? '<span class="pill good">✓ ' + t('done') + '</span>' : ''; };
     const verdictBox = document.createElement('div');
@@ -391,7 +395,8 @@
       body.appendChild(reveal(t('solution'), `<p>${ans}</p>`));
     } else {
       // theory / run
-      if (kind === 'run' && ex.solution) body.appendChild(App.runnerEl(sv ? '-- Prova här\n' : '-- Try it here\n', { ctxGetter: () => { if (!ex._ctx) ex._ctx = Engine.fresh(); return ex._ctx; }, onResetDb: () => { ex._ctx = Engine.fresh(); } }));
+      const runCtx = () => { const c = Engine.fresh(); if (ex.setup) Engine.run(c, ex.setup); return c; };
+      if (kind === 'run' && ex.solution) body.appendChild(App.runnerEl(sv ? '-- Prova här\n' : '-- Try it here\n', { ctxGetter: () => { if (!ex._ctx) ex._ctx = runCtx(); return ex._ctx; }, onResetDb: () => { ex._ctx = runCtx(); } }));
       const ta = document.createElement('textarea'); ta.className = 'blank'; ta.style.cssText = 'width:100%;min-height:110px;font-family:inherit;font-size:.92rem;padding:8px';
       ta.placeholder = t('your_answer'); ta.value = localStorage.getItem('ans_' + ex.id) || '';
       ta.oninput = () => localStorage.setItem('ans_' + ex.id, ta.value);
@@ -771,6 +776,312 @@ SHOW TABLES;`, sidA)]);
     </svg>`;
   }
 
+  // ================= GUIDED PROJECTS =================
+  const REPO_URL = 'https://github.com/Ray-max1111-000/databasteknik-study-lab/tree/main/';
+  const cleanStmt = (s) => s.replace(/^(\s*(--[^\n]*(\n|$)|\/\*[\s\S]*?\*\/))+/, '').trim();
+  const tableOf = (s) => { const m = cleanStmt(s).match(/^(?:CREATE\s+TABLE|INSERT\s+INTO)\s+`?(\w+)/i); return m ? m[1] : null; };
+  async function loadGuided(p) {
+    if (p.sql) return p.sql;
+    const get = (f) => fetch(`projects/${p.id}/sql/${f}.sql`, { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error(f + '.sql ' + r.status); return r.text(); });
+    const [schema, seed, views] = await Promise.all([get('schema'), get('seed'), get('views')]);
+    p.sql = { schema, seed, views };
+    return p.sql;
+  }
+  function resolveTokens(p, tokens) {
+    return (tokens || []).map((tok) => {
+      const [base, without] = tok.split('-');
+      const src = p.sql[base];
+      if (!without) return src;
+      return Engine.split(src).filter((s) => tableOf(s) !== without).map((s) => s + ';').join('\n\n');
+    }).join('\n\n');
+  }
+  function stepToExercise(p, st) {
+    const ex = Object.assign({}, st);
+    ex.setup = resolveTokens(p, st.setup);
+    if (st.solution && st.solution.tables) {
+      ex.solution = Engine.split(p.sql.schema).filter((s) => st.solution.tables.includes(tableOf(s))).map((s) => s + ';').join('\n\n');
+    }
+    if (!ex.setup) delete ex.setup;
+    return ex;
+  }
+  const projDone = (p) => p.steps.filter((s) => store.has('ws', s.id)).length;
+
+  function pageProjects() {
+    const sv = App.lang === 'sv';
+    h(`<h1>🧱 ${sv ? 'Projekt' : 'Projects'}</h1>
+      <p>${sv ? 'Tre guidade projekt som täcker alla 14 krav i projektuppgiften – från grunderna till svåra saker som transaktioner och samtidighet. Varje steg rättas automatiskt, och varje projekt har ett riktigt program (Python eller Java) som du kör mot Docker-labbet. Gör minst ett guidat projekt, bygg sedan ditt eget i <b>Mitt projekt</b>-studion.' : 'Three guided projects that cover all 14 requirements of the assignment — from the basics to hard things like transactions and concurrency. Every step is checked automatically, and each project has a real program (Python or Java) that you run against the Docker lab. Do at least one guided project, then build your own in the <b>My assignment</b> studio.'}</p>
+      <div class="grid">${GUIDED.map((p) => `<a class="tile" href="#/gp/${p.id}"><div class="ico">${p.icon}</div><h3>${L(p.title)}</h3>
+        <div><span class="pill accent">${p.lang}</span><span class="pill">${L(p.level)}</span><span class="pill ${projDone(p) === p.steps.length ? 'good' : ''}">${projDone(p)}/${p.steps.length}</span></div>
+        <p style="margin-top:6px">${L(p.pitch)}</p><div class="progress" style="margin-top:8px"><div style="width:${100 * projDone(p) / p.steps.length}%"></div></div></a>`).join('')}
+        <a class="tile" href="#/studio" style="border-color:var(--good)"><div class="ico">🎓</div><h3>${sv ? 'Mitt projekt (studio)' : 'My assignment (studio)'}</h3><p>${sv ? 'Bygg din egen inlämning krav för krav: schema, testdata, frågor, vy, säkerhet och designval. Automatisk kontroll, ER-diagram och export till .sql + rapport.' : 'Build your own submission requirement by requirement: schema, test data, queries, view, security and design choices. Automatic check, ER diagram and export to .sql + report.'}</p></a></div>
+      <h2>${sv ? 'Vilket språk?' : 'Which language?'}</h2>
+      <table class="info"><tr><th>${sv ? 'Språk' : 'Language'}</th><th>${sv ? 'Drivrutin' : 'Driver'}</th><th>${sv ? 'Kommentar' : 'Comment'}</th></tr>
+        <tr><td><b>Python</b></td><td><code>mysql-connector-python</code></td><td>${sv ? 'Det kursen använde i lektion 7 – säkraste valet. Projekt 1 och 3, startmall finns.' : 'What the course used in lesson 7 — the safest choice. Projects 1 and 3, starter template included.'}</td></tr>
+        <tr><td><b>Java</b></td><td>JDBC + <code>mysql-connector-j</code></td><td>${sv ? 'Utmärkt (PreparedStatement, transaktioner). Projekt 2, startmall finns. Uppgiften kräver ”Python, C# eller annat överenskommet” – <b>fråga läraren</b> att Java är okej.' : 'Excellent (PreparedStatement, transactions). Project 2, starter template included. The brief says "Python, C# or another agreed language" — <b>ask the teacher</b> that Java is OK.'}</td></tr>
+        <tr><td>C / C++</td><td>libmysqlclient / Connector/C++</td><td>${sv ? 'Möjligt (prepared statements finns), men mer kod för samma sak. Rekommenderas inte med 4 dagar kvar.' : 'Possible (prepared statements exist), but much more code for the same thing. Not recommended with 4 days left.'}</td></tr></table>
+      <div class="tip">${sv ? 'Programmen finns i repot under' : 'The programs are in the repo under'} <a href="${REPO_URL}projects" target="_blank" rel="noopener">projects/</a> — ${sv ? 'klona repot, starta Docker-labbet och kör dem.' : 'clone the repo, start the Docker lab and run them.'}</div>${footer()}`);
+  }
+
+  async function pageGuided(id) {
+    const p = GUIDED.find((x) => x.id === id); if (!p) return pageProjects();
+    const sv = App.lang === 'sv';
+    h(`<p><a href="#/projects">← ${sv ? 'Projekt' : 'Projects'}</a></p><h1>${p.icon} ${L(p.title)}</h1>
+      <div><span class="pill accent">${p.lang}</span><span class="pill">${L(p.level)}</span><span class="pill">${p.db}</span><span class="pill" id="gpprog">${projDone(p)}/${p.steps.length}</span></div>
+      <p>${L(p.pitch)}</p><div class="card"><b>${sv ? 'Det här kommer du förstå på djupet' : 'What you will understand deeply'}</b><ul>${L(p.learn).map((x) => `<li>${x}</li>`).join('')}</ul></div>
+      <h2>${sv ? 'ER-diagram' : 'ER diagram'}</h2><div class="diagram">${p.er()}</div>
+      <h2>${sv ? 'Kraven i uppgiften → stegen' : 'Assignment requirements → steps'}</h2><div id="reqmap"></div>
+      <h2>${sv ? 'Kom igång' : 'Get started'}</h2><div id="gpsetup" class="loading">${t('loading_engine')}</div>
+      <h2>${sv ? 'Stegen' : 'The steps'}</h2><div id="gpsteps"></div>
+      <h2>💻 ${sv ? 'Programmet' : 'The program'} (${p.lang})</h2><div id="gpprog2"></div>
+      <h2>🎤 ${sv ? 'Frågor du ska kunna svara på vid presentationen' : 'Questions you should be able to answer at the presentation'}</h2>
+      ${L(p.questions).map(([q, a]) => `<details class="reveal card" style="margin:8px 0"><summary>${q}</summary><p>${a}</p></details>`).join('')}${footer()}`);
+    try { await loadGuided(p); await App.ready; } catch (e) { app.querySelector('#gpsetup').innerHTML = `<div class="warn">${esc(e.message)}</div>`; return; }
+    if (location.hash !== '#/gp/' + id) return;
+    // requirement map
+    const map = {};
+    p.steps.forEach((s, i) => (s.req || []).forEach((r) => { (map[r] = map[r] || []).push(`<a href="javascript:void(0)" data-jump="ex-${s.id}">${i + 1}</a>`); }));
+    const reqNames = PROJECT.reqs.map((r) => L(r[0]));
+    app.querySelector('#reqmap').innerHTML = `<table class="info"><tr><th>#</th><th>${sv ? 'Krav' : 'Requirement'}</th><th>${sv ? 'Steg' : 'Step'}</th></tr>${reqNames.map((n, i) => `<tr><td>${i + 1}</td><td>${n}</td><td>${(map[i + 1] || ['—']).join(', ')}</td></tr>`).join('')}</table>`;
+    app.querySelectorAll('[data-jump]').forEach((a) => a.onclick = () => { const el = document.getElementById(a.dataset.jump); if (el) el.scrollIntoView({ behavior: 'smooth' }); });
+    // setup: sandbox + MySQL install
+    const full = p.sql.schema + '\n\n' + p.sql.seed + '\n\n' + p.sql.views;
+    let pctx = null;
+    const mk = () => { const c = Engine.fresh(); Engine.run(c, full); return c; };
+    const setup = app.querySelector('#gpsetup'); setup.className = '';
+    setup.innerHTML = `<div class="split">
+      <div class="card" style="margin:0"><b>🧪 Sandbox</b><p class="small">${sv ? 'Inget att installera. Varje steg startar från rätt läge automatiskt. Nedan finns en fri editor med hela databasen inläst.' : 'Nothing to install. Every step starts from the right state automatically. Below is a free editor with the whole database loaded.'}</p></div>
+      <div class="card" style="margin:0"><b>🐬 MySQL + DBeaver</b><p class="small">${sv ? `Skapar <code>${p.db}</code> på riktiga MySQL (schema + testdata + vyer). Behövs för programmet. Kör om när du vill börja om.` : `Creates <code>${p.db}</code> on the real MySQL (schema + test data + views). Needed for the program. Run again whenever you want to start over.`}</p>
+        <button class="btn primary" id="gpinst">🐬 ${sv ? 'Installera' : 'Install'} ${p.db}</button> <span class="small" id="gpinstmsg"></span></div></div>
+      <details class="reveal"><summary>📄 schema.sql · seed.sql · views.sql</summary><pre class="code">${App.highlight(full, 'sql')}</pre></details>
+      <h3>${sv ? 'Fri editor för projektet' : 'Free editor for this project'}</h3>`;
+    setup.appendChild(App.runnerEl(`SELECT * FROM ${Engine.split(p.sql.schema).map(tableOf).filter(Boolean).slice(-1)[0]} LIMIT 10;`, { ctxGetter: () => (pctx = pctx || mk()), onResetDb: () => { pctx = mk(); } }));
+    app.querySelector('#gpinst').onclick = async () => {
+      const msg = app.querySelector('#gpinstmsg');
+      if (!(await Remote.check())) { msg.innerHTML = `<span style="color:var(--bad)">${sv ? 'MySQL-labbet nås inte – starta Docker och öppna' : 'MySQL lab not reachable — start Docker and open'} <a href="${LAB_URL}">${LAB_URL}</a></span>`; return; }
+      msg.textContent = '…';
+      const res = await Remote.run(`DROP DATABASE IF EXISTS ${p.db};\nCREATE DATABASE ${p.db};\nUSE ${p.db};\n${full}`, { noAutoUse: true });
+      const err = res.find((r) => r.type === 'error');
+      msg.innerHTML = err ? `<span style="color:var(--bad)">${esc(err.message)}</span>` : `<span style="color:var(--good)">✓ ${p.db} ${sv ? 'installerad. Uppdatera i DBeaver (F5).' : 'installed. Refresh in DBeaver (F5).'}</span>`;
+    };
+    // steps
+    const box = app.querySelector('#gpsteps');
+    p.steps.forEach((st, i) => {
+      const el = exerciseEl(stepToExercise(p, st));
+      el.querySelector('.head h3').textContent = `${i + 1}. ${L(st.title)}`;
+      box.appendChild(el);
+    });
+    document.addEventListener('click', function upd(e) { const pg = app.querySelector('#gpprog'); if (!pg) { document.removeEventListener('click', upd); return; } setTimeout(() => { pg.textContent = `${projDone(p)}/${p.steps.length}`; }, 50); });
+    // program source
+    const prog = app.querySelector('#gpprog2');
+    const files = { library: ['app.py'], cinema: ['app.py', 'race.py'], webshop: ['src/main/java/shop/App.java'] }[p.id];
+    prog.innerHTML = `<p>${sv ? 'Installera databasen i MySQL (knappen ovan), klona repot och kör:' : 'Install the database in MySQL (button above), clone the repo and run:'}</p><pre class="code">${App.highlight('git clone https://github.com/Ray-max1111-000/databasteknik-study-lab.git\ncd databasteknik-study-lab\n' + p.program.run, 'bash')}</pre>
+      <p class="small">${sv ? 'Källkod på GitHub:' : 'Source on GitHub:'} <a href="${REPO_URL}${p.program.path}" target="_blank" rel="noopener">${p.program.path}</a></p>`;
+    for (const f of files) {
+      try {
+        const src = await (await fetch(`${p.program.path}/${f}`, { cache: 'no-cache' })).text();
+        const d = document.createElement('details'); d.className = 'reveal card'; d.open = f === files[0];
+        d.innerHTML = `<summary>📄 ${p.program.path}/${f}</summary><pre class="code">${App.highlight(src, f.endsWith('.py') ? 'python' : 'sql')}</pre>`;
+        prog.appendChild(d);
+      } catch (e) { /* offline */ }
+    }
+  }
+
+  // ================= MY ASSIGNMENT STUDIO =================
+  const STUDIO_SECTIONS = [
+    { k: 'desc', req: [1], type: 'text', h: tx2('Describe the application', 'Beskriv applikationen'), help: tx2('Who uses it, what information it must remember, what users do. 4–8 sentences.', 'Vem använder den, vilken information den måste minnas, vad användarna gör. 4–8 meningar.') },
+    { k: 'schema', req: [3, 4], type: 'sql', h: tx2('Tables: data types, PK, FK (1:N and M:N)', 'Tabeller: datatyper, PK, FK (1:N och M:N)'), help: tx2('Parents before children. At least one 1:N and one M:N (junction table with two FKs).', 'Föräldrar före barn. Minst en 1:N och en M:N (kopplingstabell med två FK).'), starter: '-- CREATE TABLE ... (parents first)\n' },
+    { k: 'er', req: [2], type: 'er', h: tx2('ER diagram (drawn from your tables)', 'ER-diagram (ritat från dina tabeller)'), help: tx2('Generated automatically from your CREATE TABLE script. Redraw it in DBeaver (View Diagram) or draw.io for the report, with cardinalities.', 'Genereras automatiskt från ditt CREATE TABLE-skript. Rita om i DBeaver (View Diagram) eller draw.io till rapporten, med kardinaliteter.') },
+    { k: 'data', req: [5], type: 'sql', h: tx2('Realistic test data', 'Realistiska testdata'), help: tx2('Include edge cases: a parent with many children, one with none, NULLs in optional columns, dates around your report limits.', 'Ta med kantfall: förälder med många barn, en utan barn, NULL i frivilliga kolumner, datum runt rapportgränser.'), starter: '-- INSERT INTO ...\n' },
+    { k: 'views', req: [10], type: 'sql', h: tx2('At least one VIEW', 'Minst en VY'), help: tx2('A view that simplifies what the program reads (often your report or a multi-table JOIN).', 'En vy som förenklar det programmet läser (ofta din rapport eller en JOIN över flera tabeller).'), starter: '-- CREATE VIEW v_... AS SELECT ...\n' },
+    { k: 'crud', req: [6], type: 'sql', h: tx2('CRUD: INSERT, SELECT, UPDATE, DELETE', 'CRUD: INSERT, SELECT, UPDATE, DELETE'), help: tx2('One of each, with WHERE on the key for UPDATE/DELETE. Show one that is refused by an FK too.', 'En av varje, med WHERE på nyckeln för UPDATE/DELETE. Visa gärna en som nekas av en FK.'), starter: '-- INSERT ...\n-- SELECT ...\n-- UPDATE ... WHERE ...\n-- DELETE ... WHERE ...\n' },
+    { k: 'search', req: [7], type: 'sql', h: tx2('Search: WHERE + LIKE, sorting, pagination', 'Sökning: WHERE + LIKE, sortering, paginering'), help: tx2('ORDER BY with a tie-breaker, LIMIT … OFFSET ….', 'ORDER BY med andra sorteringsfält, LIMIT … OFFSET ….'), starter: "-- SELECT ... WHERE ... LIKE '%...%' ORDER BY ... LIMIT 10 OFFSET 0;\n" },
+    { k: 'joins', req: [8], type: 'sql', h: tx2('JOINs over several tables', 'JOINs över flera tabeller'), help: tx2('At least one INNER and one LEFT JOIN (e.g. "X without Y").', 'Minst en INNER och en LEFT JOIN (t.ex. ”X utan Y”).'), starter: '-- SELECT ... FROM ... JOIN ... ON ...\n' },
+    { k: 'report', req: [9], type: 'sql', h: tx2('Report: GROUP BY + aggregate', 'Rapport: GROUP BY + aggregat'), help: tx2('COUNT/SUM/AVG per group; LEFT JOIN + COUNT(child column) so empty groups show 0; HAVING if you filter groups.', 'COUNT/SUM/AVG per grupp; LEFT JOIN + COUNT(barnkolumn) så tomma grupper visar 0; HAVING om du filtrerar grupper.'), starter: '-- SELECT ..., COUNT(...) FROM ... GROUP BY ...\n' },
+    { k: 'program', req: [11, 12], type: 'text', h: tx2('The program: connection + parameterised queries', 'Programmet: anslutning + parametriserade frågor'), help: tx2('Start from projects/starter-python or projects/starter-java in the repo. Paste your most important function here (a parameterised search and a write in a transaction) and describe how to run the program.', 'Utgå från projects/starter-python eller projects/starter-java i repot. Klistra in din viktigaste funktion här (en parametriserad sökning och en skrivning i en transaktion) och beskriv hur programmet körs.') },
+    { k: 'security', req: [13], type: 'text', h: tx2('Security: privileges, SQL injection, referential integrity', 'Säkerhet: behörigheter, SQL-injektion, referensintegritet'), help: tx2('An app account with least privilege (GRANT …), how every user value is a parameter, which FK rules protect what.', 'Ett appkonto med minsta behörighet (GRANT …), hur varje användarvärde är en parameter, vilka FK-regler som skyddar vad.') },
+    { k: 'design', req: [14], type: 'text', h: tx2('Design choices and motivation', 'Designval och motivering'), help: tx2('Your 4–6 most important decisions: tables, keys, data types, delete rules, the view, normalisation, what you would add later.', 'Dina 4–6 viktigaste beslut: tabeller, nycklar, datatyper, raderingsregler, vyn, normalisering, vad du skulle lägga till senare.') },
+  ];
+  function tx2(en, sv) { return { en, sv }; }
+  const SQL_ORDER = ['schema', 'data', 'views', 'crud', 'search', 'joins', 'report'];
+  const studioLoad = () => { try { return JSON.parse(localStorage.getItem('studio') || '{}'); } catch (e) { return {}; } };
+  const studioSave = (s) => localStorage.setItem('studio', JSON.stringify(s));
+
+  function studioSandbox(st, upTo) {
+    const ctx = Engine.fresh({ empty: true });
+    const errors = [];
+    for (const k of SQL_ORDER) {
+      if (k === upTo) break;
+      const res = Engine.run(ctx, (st.sec || {})[k] || '');
+      res.filter((r) => r.type === 'error').forEach((r) => errors.push({ k, msg: r.message.split('\n')[0], stmt: r.stmt }));
+    }
+    return { ctx, errors };
+  }
+  function schemaInfo(ctx) {
+    const tables = Engine.tableList(ctx.db).filter((x) => x.type === 'table').map((x) => x.name);
+    return tables.map((name) => {
+      const cols = (ctx.db.exec(`PRAGMA table_info("${name}")`)[0] || { values: [] }).values.map((v) => ({ name: v[1], type: v[2], notnull: !!v[3], pk: v[5] > 0 }));
+      const fks = (ctx.db.exec(`PRAGMA foreign_key_list("${name}")`)[0] || { values: [] }).values.map((v) => ({ parent: v[2], from: v[3], to: v[4] }));
+      const rows = ctx.db.exec(`SELECT COUNT(*) FROM "${name}"`)[0].values[0][0];
+      return { name, cols, fks, rows };
+    });
+  }
+  function studioEr(info) {
+    if (!info.length) return '';
+    const per = 4, ents = info.map((t, i) => ({
+      name: t.name, x: 20 + (i % per) * 230, y: 20 + Math.floor(i / per) * 230,
+      cols: t.cols.slice(0, 8).map((c) => `${c.pk ? 'PK ' : ''}${t.fks.some((f) => f.from === c.name) ? 'FK ' : ''}${c.name}`).concat(t.cols.length > 8 ? ['…'] : []),
+    }));
+    const rels = [];
+    info.forEach((t) => t.fks.forEach((f) => { if (info.find((x) => x.name === f.parent)) rels.push([f.parent, t.name, '1', '0..*']); }));
+    const rowsN = Math.ceil(info.length / per);
+    return erSvg(ents, rels, Math.min(info.length, per) * 230 + 20, rowsN * 230 + 20);
+  }
+  function mermaid(info) {
+    let s = 'erDiagram\n';
+    info.forEach((t) => {
+      s += `    ${t.name} {\n` + t.cols.map((c) => `        ${(c.type || 'TEXT').replace(/[^A-Za-z0-9_]/g, '_')} ${c.name}${c.pk ? ' PK' : t.fks.some((f) => f.from === c.name) ? ' FK' : ''}`).join('\n') + '\n    }\n';
+    });
+    info.forEach((t) => t.fks.forEach((f) => { s += `    ${f.parent} ||--o{ ${t.name} : "${f.from}"\n`; }));
+    return s;
+  }
+  function studioAnalyze(st) {
+    const sv = App.lang === 'sv';
+    const { ctx, errors } = studioSandbox(st, '__end');
+    const info = schemaInfo(ctx);
+    const sec = st.sec || {};
+    const has = (k, re) => re.test(sec[k] || '');
+    const txt = (k) => (sec[k] || '').trim().length;
+    const views = Engine.tableList(ctx.db).filter((x) => x.type === 'view').length;
+    const junction = info.filter((t) => new Set(t.fks.map((f) => f.parent)).size >= 2).map((t) => t.name);
+    const noPk = info.filter((t) => !t.cols.some((c) => c.pk)).map((t) => t.name);
+    const fewRows = info.filter((t) => t.rows < 3).map((t) => `${t.name} (${t.rows})`);
+    const fkCount = info.reduce((n, t) => n + t.fks.length, 0);
+    const errOf = (k) => errors.filter((e) => e.k === k);
+    const C = (ok, warn, en, svT) => ({ s: ok ? 'ok' : warn ? 'warn' : 'no', text: sv ? svT : en });
+    const checks = [
+      [1, C(txt('desc') > 150, txt('desc') > 0, `Description: ${txt('desc')} characters`, `Beskrivning: ${txt('desc')} tecken`)],
+      [2, C(info.length > 0, false, 'ER diagram can be drawn from your tables', 'ER-diagram kan ritas från dina tabeller')],
+      [3, C(info.length > 0 && !noPk.length && !errOf('schema').length, info.length > 0, `${info.length} tables, ${fkCount} foreign keys${noPk.length ? ' · missing PK: ' + noPk.join(', ') : ''}${errOf('schema').length ? ' · errors in schema' : ''}`, `${info.length} tabeller, ${fkCount} främmande nycklar${noPk.length ? ' · saknar PK: ' + noPk.join(', ') : ''}${errOf('schema').length ? ' · fel i schemat' : ''}`)],
+      [4, C(fkCount > 0 && junction.length > 0, fkCount > 0, `1:N ${fkCount > 0 ? '✓' : '✗'} · M:N (junction table) ${junction.length ? '✓ ' + junction.join(', ') : '✗ not found'}`, `1:N ${fkCount > 0 ? '✓' : '✗'} · M:N (kopplingstabell) ${junction.length ? '✓ ' + junction.join(', ') : '✗ hittades inte'}`)],
+      [5, C(info.length > 0 && !fewRows.length && !errOf('data').length, info.some((t) => t.rows > 0), fewRows.length ? `Tables with < 3 rows: ${fewRows.join(', ')}` : 'Every table has test data', fewRows.length ? `Tabeller med < 3 rader: ${fewRows.join(', ')}` : 'Alla tabeller har testdata')],
+      [6, C(['INSERT', 'SELECT', 'UPDATE', 'DELETE'].every((w) => has('crud', new RegExp('\\b' + w + '\\b', 'i'))) && !errOf('crud').length, txt('crud') > 0, 'INSERT / SELECT / UPDATE / DELETE present', 'INSERT / SELECT / UPDATE / DELETE finns')],
+      [7, C(has('search', /\bLIKE\b/i) && has('search', /\bORDER\s+BY\b/i) && has('search', /\bLIMIT\b/i) && !errOf('search').length, txt('search') > 0, 'LIKE + ORDER BY + LIMIT/OFFSET', 'LIKE + ORDER BY + LIMIT/OFFSET')],
+      [8, C(has('joins', /\bJOIN\b/i) && !errOf('joins').length, false, has('joins', /\bLEFT\s+JOIN\b/i) ? 'JOINs incl. LEFT JOIN' : 'JOIN (tip: add a LEFT JOIN too)', has('joins', /\bLEFT\s+JOIN\b/i) ? 'JOINs inkl. LEFT JOIN' : 'JOIN (tips: lägg till en LEFT JOIN)')],
+      [9, C(has('report', /\bGROUP\s+BY\b/i) && has('report', /\b(COUNT|SUM|AVG|MIN|MAX)\s*\(/i) && !errOf('report').length, txt('report') > 0, 'GROUP BY + aggregate function', 'GROUP BY + aggregatfunktion')],
+      [10, C(views > 0, false, `${views} view(s) created`, `${views} vy(er) skapade`)],
+      [11, C(txt('program') > 100, txt('program') > 0, 'Program described (check the code yourself)', 'Program beskrivet (kontrollera koden själv)')],
+      [12, C(/%s|\?|setString|setInt|execute\([^)]*,/.test(sec.program || ''), false, 'Parameter placeholders (%s / ?) seen in your program text', 'Parameter-platshållare (%s / ?) syns i programtexten')],
+      [13, C(txt('security') > 200 && /grant|behörig|privileg/i.test(sec.security || '') && /inject|injektion|parameter/i.test(sec.security || '') && /foreign|främmande|referen|FK/i.test(sec.security || ''), txt('security') > 0, 'Mentions privileges, SQL injection and referential integrity', 'Nämner behörigheter, SQL-injektion och referensintegritet')],
+      [14, C(txt('design') > 300, txt('design') > 0, `Design choices: ${txt('design')} characters`, `Designval: ${txt('design')} tecken`)],
+    ];
+    return { checks, errors, info };
+  }
+
+  function pageStudio() {
+    const sv = App.lang === 'sv';
+    const st = studioLoad(); st.sec = st.sec || {}; st.name = st.name || ''; st.lang = st.lang || 'Python';
+    const save = () => studioSave(st);
+    h(`<p><a href="#/projects">← ${sv ? 'Projekt' : 'Projects'}</a></p><h1>🎓 ${sv ? 'Mitt projekt – studio' : 'My assignment — studio'}</h1>
+      <p>${sv ? 'Bygg din inlämning krav för krav. Allt sparas automatiskt i webbläsaren. ”Kontrollera” kör ditt skript i sandlådan (tom databas) och bockar av kraven; ”Installera i MySQL” lägger allt i <code>MyProjectDB</code> för ditt program och DBeaver. Exportera till slut <code>.sql</code> och en rapport i Markdown.' : 'Build your submission requirement by requirement. Everything saves automatically in your browser. "Check" runs your script in the sandbox (empty database) and ticks off the requirements; "Install in MySQL" puts everything in <code>MyProjectDB</code> for your program and DBeaver. Finally export <code>.sql</code> and a Markdown report.'}</p>
+      <div class="card"><div class="controls">
+        <label>${sv ? 'Projektnamn' : 'Project name'} <input type="text" id="stname" size="28" placeholder="${sv ? 't.ex. Gymbokning' : 'e.g. Gym booking'}"></label>
+        <label>${sv ? 'Språk' : 'Language'} <select id="stlang"><option>Python</option><option>Java</option><option>C#</option><option>C++</option></select></label></div>
+        <div class="controls"><button class="btn good" id="stcheck">✔ ${sv ? 'Kontrollera mitt projekt' : 'Check my project'}</button>
+        <button class="btn primary" id="stinst">🐬 ${sv ? 'Installera i MySQL (MyProjectDB)' : 'Install in MySQL (MyProjectDB)'}</button>
+        <button class="btn" id="stsql">⬇ project.sql</button><button class="btn" id="stmd">⬇ REPORT.md</button>
+        <button class="btn" id="stex">📋 ${sv ? 'Fyll med exempel (bibliotek)' : 'Fill with example (library)'}</button></div>
+        <div id="stmsg" class="small"></div></div>
+      <div id="stresult"></div><div id="stsecs"></div>${footer()}`);
+    app.querySelector('#stname').value = st.name; app.querySelector('#stlang').value = st.lang;
+    app.querySelector('#stname').oninput = (e) => { st.name = e.target.value; save(); };
+    app.querySelector('#stlang').onchange = (e) => { st.lang = e.target.value; save(); };
+    const secs = app.querySelector('#stsecs');
+    const erBoxes = [];
+    const drawEr = () => {
+      const { ctx } = studioSandbox(st, 'data');
+      const info = schemaInfo(ctx);
+      erBoxes.forEach((b) => { b.innerHTML = info.length ? studioEr(info) : `<p class="muted small">${sv ? 'Skriv tabeller i avsnittet ovan så ritas diagrammet här.' : 'Write tables in the section above and the diagram is drawn here.'}</p>`; });
+    };
+    STUDIO_SECTIONS.forEach((s) => {
+      const card = document.createElement('div'); card.className = 'ex'; card.id = 'st-' + s.k;
+      card.innerHTML = `<div class="head"><h3>${L(s.h)}</h3>${s.req.map((r) => `<span class="pill good">${sv ? 'Krav' : 'Req'} ${r}</span>`).join('')}</div><div class="body"><p class="small muted">${L(s.help)}</p></div>`;
+      const body = card.querySelector('.body');
+      if (s.type === 'text') {
+        const ta = document.createElement('textarea'); ta.className = 'blank'; ta.style.cssText = 'width:100%;min-height:140px;font-family:inherit;font-size:.92rem;padding:8px';
+        ta.value = st.sec[s.k] || ''; ta.oninput = () => { st.sec[s.k] = ta.value; save(); };
+        body.appendChild(ta);
+      } else if (s.type === 'sql') {
+        const r = App.runnerEl(st.sec[s.k] || s.starter || '', {
+          noDbReset: true, dynamicEngine: true,
+          onRun: async (code) => {
+            if (App.mode === 'mysql') return Remote.run('USE MyProjectDB;\n' + code, { noAutoUse: true });
+            await App.ready;
+            const { ctx, errors } = studioSandbox(st, s.k);
+            const pre = errors.length ? [{ type: 'error', stmt: `(${sv ? 'tidigare avsnitt' : 'earlier section'}: ${errors[0].k})`, message: errors[0].msg }] : [];
+            return pre.concat(Engine.run(ctx, code));
+          },
+        });
+        r.textarea.rows = 12;
+        r.textarea.addEventListener('input', () => { st.sec[s.k] = r.textarea.value; save(); if (s.k === 'schema') clearTimeout(r._t), r._t = setTimeout(drawEr, 800); });
+        r.querySelector('.rc').onclick = () => { if (confirm(sv ? 'Återställa avsnittet till mallen?' : 'Reset this section to the template?')) { r.textarea.value = s.starter || ''; st.sec[s.k] = r.textarea.value; save(); } };
+        const note = document.createElement('p'); note.className = 'small muted';
+        note.textContent = sv ? 'Sandlådan kör först tidigare avsnitt (tabeller → testdata → vyer) och sedan detta. I MySQL-läge körs det mot MyProjectDB.' : 'The sandbox first runs the earlier sections (tables → test data → views), then this one. In MySQL mode it runs against MyProjectDB.';
+        body.appendChild(r); body.appendChild(note);
+      } else if (s.type === 'er') {
+        const d = document.createElement('div'); d.className = 'diagram'; body.appendChild(d); erBoxes.push(d);
+      }
+      secs.appendChild(card);
+    });
+    App.ready.then(drawEr);
+    const msg = app.querySelector('#stmsg');
+    app.querySelector('#stcheck').onclick = async () => {
+      await App.ready;
+      const { checks, errors } = studioAnalyze(st);
+      const icon = { ok: '✅', warn: '🟡', no: '❌' };
+      const done = checks.filter(([, c]) => c.s === 'ok').length;
+      app.querySelector('#stresult').innerHTML = `<div class="card"><h3 style="margin-top:0">${sv ? 'Kontroll' : 'Check'}: ${done}/14</h3><div class="progress"><div style="width:${100 * done / 14}%"></div></div>
+        <table class="info">${checks.map(([n, c]) => `<tr><td>${icon[c.s]}</td><td><b>${n}.</b> ${L(PROJECT.reqs[n - 1][0])}</td><td class="small">${esc(c.text)}</td></tr>`).join('')}</table>
+        ${errors.length ? `<div class="warn"><b>${sv ? 'SQL-fel' : 'SQL errors'}:</b><ul>${errors.map((e) => `<li><code>${e.k}</code>: ${esc(e.msg)}<br><span class="small muted">${esc(cleanStmt(e.stmt).slice(0, 120))}</span></li>`).join('')}</ul></div>` : ''}
+        <p class="small muted">${sv ? 'Automatiken ser bara struktur och nyckelord – läraren bedömer om modellen är genomtänkt. Kör dessutom allt i riktiga MySQL (sandlådan är SQLite).' : 'The automatic check only sees structure and keywords — the teacher judges whether the model is well thought out. Also run everything on real MySQL (the sandbox is SQLite).'}</p></div>`;
+      drawEr();
+    };
+    app.querySelector('#stinst').onclick = async () => {
+      if (!(await Remote.check())) { msg.innerHTML = `<span style="color:var(--bad)">${sv ? 'MySQL-labbet nås inte – starta Docker och öppna' : 'MySQL lab not reachable — start Docker and open'} <a href="${LAB_URL}">${LAB_URL}</a></span>`; return; }
+      if (!confirm(sv ? 'Detta raderar och återskapar MyProjectDB med tabeller, testdata och vyer härifrån. Fortsätta?' : 'This drops and re-creates MyProjectDB with the tables, test data and views from here. Continue?')) return;
+      msg.textContent = '…';
+      const res = await Remote.run(['DROP DATABASE IF EXISTS MyProjectDB;', 'CREATE DATABASE MyProjectDB;', 'USE MyProjectDB;', st.sec.schema || '', st.sec.data || '', st.sec.views || ''].join('\n'), { noAutoUse: true });
+      const err = res.find((r) => r.type === 'error');
+      msg.innerHTML = err ? `<span style="color:var(--bad)">${esc(err.message)}<br><code>${esc(cleanStmt(err.stmt).slice(0, 140))}</code></span>` : `<span style="color:var(--good)">✓ ${sv ? 'Installerat i MyProjectDB. Uppdatera i DBeaver (F5); peka ditt program på database MyProjectDB, port 3330.' : 'Installed in MyProjectDB. Refresh in DBeaver (F5); point your program at database MyProjectDB, port 3330.'}</span>`;
+    };
+    const download = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+    const head = (t) => `\n-- ${'='.repeat(70)}\n-- ${t}\n-- ${'='.repeat(70)}\n`;
+    app.querySelector('#stsql').onclick = () => {
+      const db = 'MyProjectDB';
+      download('project.sql', `-- ${st.name || 'Project'} — generated by Databasteknik Study Lab\nCREATE DATABASE IF NOT EXISTS ${db};\nUSE ${db};\n`
+        + head('3-4. Tables') + (st.sec.schema || '') + head('5. Test data') + (st.sec.data || '') + head('10. Views') + (st.sec.views || '')
+        + head('6. CRUD') + (st.sec.crud || '') + head('7. Search, sorting, pagination') + (st.sec.search || '') + head('8. JOINs') + (st.sec.joins || '') + head('9. Report') + (st.sec.report || ''), 'text/plain');
+    };
+    app.querySelector('#stmd').onclick = async () => {
+      await App.ready;
+      const { ctx } = studioSandbox(st, 'data');
+      const info = schemaInfo(ctx);
+      const sql = (k) => '```sql\n' + (st.sec[k] || '').trim() + '\n```\n';
+      const md = `# ${st.name || 'Projekt'}\n\n${sv ? 'Språk' : 'Language'}: ${st.lang}\n\n## 1. ${L(STUDIO_SECTIONS[0].h)}\n\n${st.sec.desc || ''}\n\n## 2. ER\n\n\`\`\`mermaid\n${mermaid(info)}\`\`\`\n\n## 3–4. ${sv ? 'Tabeller och relationer' : 'Tables and relationships'}\n\n${sql('schema')}\n## 5. ${sv ? 'Testdata' : 'Test data'}\n\n${sql('data')}\n## 6. CRUD\n\n${sql('crud')}\n## 7. ${sv ? 'Sökning, sortering, paginering' : 'Search, sorting, pagination'}\n\n${sql('search')}\n## 8. JOIN\n\n${sql('joins')}\n## 9. ${sv ? 'Rapport' : 'Report'}\n\n${sql('report')}\n## 10. VIEW\n\n${sql('views')}\n## 11–12. ${sv ? 'Program' : 'Program'}\n\n${st.sec.program || ''}\n\n## 13. ${sv ? 'Säkerhet' : 'Security'}\n\n${st.sec.security || ''}\n\n## 14. ${sv ? 'Designval' : 'Design choices'}\n\n${st.sec.design || ''}\n`;
+      download('REPORT.md', md, 'text/markdown');
+    };
+    app.querySelector('#stex').onclick = async () => {
+      if (Object.values(st.sec).some((v) => v && v.trim().length > 40) && !confirm(sv ? 'Skriva över dina avsnitt med biblioteksexemplet?' : 'Overwrite your sections with the library example?')) return;
+      const p = GUIDED.find((x) => x.id === 'library'); await loadGuided(p);
+      const sol = (id) => p.steps.find((x) => x.id === id).solution;
+      Object.assign(st, { name: st.name || 'LibraryDB (exempel)', sec: {
+        desc: L(p.steps[0].model).replace(/<[^>]+>/g, ''), schema: p.sql.schema, data: p.sql.seed, views: p.sql.views,
+        crud: sol('lib-7'), search: sol('lib-8') + '\n\n' + sol('lib-9'), joins: sol('lib-10') + '\n\n' + sol('lib-11'), report: sol('lib-12'),
+        program: 'See projects/library/python/app.py — search_books() uses LIKE %s with (f"%{term}%",); lend_copy() runs INSERT…SELECT…NOT EXISTS, checks rowcount and commits/rolls back.',
+        security: L(p.steps[16].model).replace(/<[^>]+>/g, ''), design: L(p.steps[17].model).replace(/<[^>]+>/g, '') } });
+      save(); pageStudio();
+    };
+  }
+
   // ---------------- router ----------------
   function route() {
     const hash = location.hash || '#/';
@@ -792,6 +1103,9 @@ SHOW TABLES;`, sidA)]);
       case 'project': pageProject(); break;
       case 'cheatsheet': pageCheat(); break;
       case 'mysql': pageMysql(); break;
+      case 'projects': pageProjects(); break;
+      case 'gp': pageGuided(parts[1]); break;
+      case 'studio': pageStudio(); break;
       default: pageHome();
     }
     window.scrollTo(0, 0);

@@ -10,6 +10,9 @@ GRANT ALL ON BankDB.* TO 'student'@'%';
 GRANT ALL ON SupportStudyDB.* TO 'student'@'%';
 GRANT ALL ON SupportSandbox.* TO 'student'@'%';
 GRANT ALL ON MyProjectDB.* TO 'student'@'%';
+GRANT ALL ON LibraryDB.* TO 'student'@'%';
+GRANT ALL ON ShopDB.* TO 'student'@'%';
+GRANT ALL ON CinemaDB.* TO 'student'@'%';
 
 CREATE USER IF NOT EXISTS 'app_student'@'%' IDENTIFIED BY 'LocalApp_2026!';
 GRANT SELECT, INSERT, UPDATE ON SchoolDB.Students TO 'app_student'@'%';
