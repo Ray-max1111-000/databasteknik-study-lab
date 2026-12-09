@@ -27,6 +27,24 @@ byggd för att lära sig hela kursen på 7 dagar inför den skriftliga tentan **
   `START TRANSACTION`, MySQL error codes 1062/1451/1452 …). Small differences from real MySQL can occur.
 - Progress (plan, solved tasks, quiz score, answers) is saved in the browser's `localStorage`.
 
+## Real MySQL in Docker + DBeaver (optional)
+
+`docker/` contains a local lab: **MySQL 8.4** with all four course databases (+ an empty `MyProjectDB` for your project)
+and a tiny Python API that lets the website run SQL on it.
+
+```bash
+cd docker
+docker compose up -d --build
+```
+
+- Switch the site's top bar to **🐬 MySQL**: lesson examples and the Playground now run on the real server.
+  The **Docker & DBeaver** page has live two-connection demos (isolation, row locks, GRANT, EXPLAIN ANALYZE).
+- **DBeaver:** MySQL · host `127.0.0.1` · port `3330` · user `student` · password `LocalStudent_2026!`
+  · driver properties `allowPublicKeyRetrieval=true`, `useSSL=false`.
+- Course Python labs (Lektion 7): port `3330`, `app_student` / `LocalApp_2026!` or `app_bank` / `LocalBank_2026!`.
+- Both containers use host networking but listen on 127.0.0.1 only (works even when UFW blocks Docker's bridge).
+  Passwords are for this local lab only.
+
 ## Run it locally / Kör lokalt
 
 ```bash

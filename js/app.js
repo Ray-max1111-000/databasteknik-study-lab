@@ -39,6 +39,32 @@
 
   // ---------------- engine ----------------
   App.ready = Engine.init().then(() => true).catch((e) => { console.error(e); App.engineFailed = true; return false; });
+  // ---------------- Sandbox / real MySQL mode ----------------
+  App.mode = localStorage.getItem('mode') === 'mysql' ? 'mysql' : 'sandbox';
+  App.setMode = async (m) => {
+    if (m === 'mysql' && !(await Remote.check())) {
+      App.mode = 'sandbox'; localStorage.setItem('mode', 'sandbox'); drawMode();
+      if (location.hash !== '#/mysql') location.hash = '#/mysql';
+      alertBox(App.lang === 'sv' ? '🐬 MySQL-labbet svarar inte. Starta Docker enligt stegen nedan och försök igen.' : '🐬 The MySQL lab is not answering. Start Docker with the steps below and try again.');
+      return;
+    }
+    App.mode = m; localStorage.setItem('mode', m); drawMode();
+    document.dispatchEvent(new CustomEvent('mode-changed'));
+  };
+  function alertBox(msg) {
+    const d = document.createElement('div'); d.className = 'warn'; d.innerHTML = msg;
+    const a = document.getElementById('app'); a.insertBefore(d, a.firstChild); setTimeout(() => d.remove(), 9000);
+  }
+  function drawMode() {
+    document.querySelectorAll('#modeToggle button').forEach((b) => b.classList.toggle('active', b.dataset.mode === App.mode));
+    const dot = document.getElementById('mysqlDot');
+    if (dot) { dot.className = 'dot ' + (Remote.online ? 'on' : 'off'); dot.title = Remote.online ? 'MySQL ' + Remote.version : 'offline'; }
+  }
+  document.addEventListener('remote-status', drawMode);
+  document.querySelectorAll('#modeToggle button').forEach((b) => b.onclick = () => App.setMode(b.dataset.mode));
+  Remote.check().then((on) => { if (!on && App.mode === 'mysql') { App.mode = 'sandbox'; } drawMode(); document.dispatchEvent(new CustomEvent('mode-changed')); });
+  setInterval(() => Remote.check(), 30000);
+
   let shared = null;
   App.sharedCtx = () => { if (!shared) shared = Engine.fresh(); return shared; };
   App.resetShared = () => { shared = Engine.fresh(); };
@@ -79,8 +105,26 @@
     const ta = wrap.querySelector('textarea'); ta.value = code;
     const out = wrap.querySelector('.out');
     const getCtx = opts.ctxGetter || App.sharedCtx;
+    const sv = App.lang === 'sv';
+    // which engine? workshops (onRun) always check in the sandbox; forceMysql = live-lab runners
+    const useMysql = () => !opts.onRun && (opts.forceMysql || (App.mode === 'mysql' && !opts.sandboxOnly));
+    const badge = document.createElement('span'); badge.className = 'engine-badge';
+    const drawBadge = () => {
+      const m = useMysql();
+      badge.className = 'engine-badge' + (m ? ' mysql' : '');
+      badge.textContent = m ? `🐬 MySQL${opts.label ? ' · ' + opts.label : ''}` : (opts.onRun && App.mode === 'mysql' ? (sv ? '🧪 Rättas i sandlådan' : '🧪 Checked in sandbox') : '🧪 Sandbox');
+    };
+    drawBadge(); wrap.querySelector('.bar').insertBefore(badge, wrap.querySelector('.hint'));
+    document.addEventListener('mode-changed', drawBadge);
     const run = async () => {
       out.innerHTML = `<div class="loading">${t('loading_engine')}</div>`;
+      if (useMysql()) {
+        out.innerHTML = `<div class="loading">🐬 ${sv ? 'Kör på MySQL…' : 'Running on MySQL…'}</div>`;
+        const res = await Remote.run(ta.value, { sid: opts.sid });
+        out.innerHTML = App.renderResults(res);
+        if (opts.afterRun) opts.afterRun(res);
+        return;
+      }
       const ok = await App.ready;
       if (!ok) { out.innerHTML = `<div class="warn">${t('engine_fail')}</div>`; return; }
       const res = opts.onRun ? opts.onRun(ta.value) : Engine.run(getCtx(), ta.value);
@@ -89,7 +133,23 @@
     wrap.querySelector('.run').onclick = run;
     wrap.querySelector('.rc').onclick = () => { ta.value = code; out.innerHTML = ''; };
     const rdb = wrap.querySelector('.rdb');
-    if (rdb) rdb.onclick = async () => { await App.ready; (opts.onResetDb || App.resetShared)(); out.innerHTML = `<div class="res"><div class="msg ok">✓ ${App.lang === 'sv' ? 'Databasen återställd till startläget.' : 'Database reset to the starting state.'}</div></div>`; };
+    if (rdb) rdb.onclick = async () => {
+      if (useMysql()) {
+        out.innerHTML = `<div class="loading">🐬 ${sv ? 'Återställer kursdatabaserna i MySQL…' : 'Resetting the course databases in MySQL…'}</div>`;
+        try { await Remote.reset(); out.innerHTML = `<div class="res"><div class="msg ok">✓ ${sv ? 'SchoolDB, FootballDB, BankDB och SupportStudyDB återställda i MySQL (MyProjectDB rördes inte). Uppdatera i DBeaver (F5).' : 'SchoolDB, FootballDB, BankDB and SupportStudyDB were reset in MySQL (MyProjectDB untouched). Refresh in DBeaver (F5).'}</div></div>`; }
+        catch (e) { out.innerHTML = `<div class="res"><div class="msg err">${esc(e.message)}</div></div>`; }
+        return;
+      }
+      await App.ready; (opts.onResetDb || App.resetShared)(); out.innerHTML = `<div class="res"><div class="msg ok">✓ ${sv ? 'Databasen återställd till startläget.' : 'Database reset to the starting state.'}</div></div>`;
+    };
+    // in MySQL mode, workshop editors get an extra "try it for real" button (not graded)
+    if (opts.onRun) {
+      const b = document.createElement('button'); b.className = 'btn'; b.textContent = sv ? '🐬 Prova på MySQL' : '🐬 Try on MySQL';
+      const vis = () => { b.style.display = App.mode === 'mysql' ? '' : 'none'; };
+      vis(); document.addEventListener('mode-changed', vis);
+      b.onclick = async () => { out.innerHTML = `<div class="loading">🐬…</div>`; out.innerHTML = `<div class="small muted">${sv ? 'Körd på riktiga MySQL (rättas inte):' : 'Ran on real MySQL (not graded):'}</div>` + App.renderResults(await Remote.run(ta.value)); };
+      wrap.querySelector('.bar').insertBefore(b, badge);
+    }
     ta.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run(); }
       if (e.key === 'Tab') { e.preventDefault(); const s = ta.selectionStart; ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(ta.selectionEnd); ta.selectionStart = ta.selectionEnd = s + 2; }
@@ -133,7 +193,7 @@
     { g: t('nav_learn'), items: [['#/lessons', '📖', t('nav_lessons')], ...LESSONS.map((l) => [`#/lesson/${l.id}`, '', `${l.num}. ${L(l.title)}`, 'read:' + l.id])] },
     { g: t('nav_practice'), items: [['#/workshops', '🛠️', t('nav_workshops')], ['#/experiments', '🧪', t('nav_experiments')], ['#/playground', '💻', t('nav_playground')]] },
     { g: t('nav_exam'), items: [['#/exam', '📝', t('nav_mock')], ['#/quiz', '❓', t('nav_quiz')], ['#/flashcards', '🃏', t('nav_flash')], ['#/cheatsheet', '📋', t('nav_cheat')]] },
-    { g: t('nav_more'), items: [['#/project', '🎓', t('nav_project')]] },
+    { g: t('nav_more'), items: [['#/mysql', '🐬', 'Docker & DBeaver'], ['#/project', '🎓', t('nav_project')]] },
   ];
   function renderNav() {
     const sb = document.getElementById('sidebar');
@@ -406,6 +466,14 @@ ORDER BY courses DESC, s.student_id;`;
     const origRun = runner.run; runner.querySelector('.run').onclick = async () => { await origRun(); drawSchema(); };
     app.querySelector('#pgr').appendChild(runner);
     const drawSchema = () => {
+      const box = app.querySelector('#pgs'); if (!box) return;
+      if (App.mode === 'mysql') {
+        Remote.schema().then((dbs) => {
+          box.innerHTML = `<b>${t('schema')}</b> <span class="engine-badge mysql">🐬 MySQL</span>` + Object.entries(dbs).map(([db, ts]) => `<div class="small muted" style="margin-top:8px">${esc(db)}</div>` + (ts.length ? ts.map((tb) =>
+            `<details><summary>${esc(tb.name)}${tb.type === 'view' ? ' <span class="pill">view</span>' : ''}</summary><div class="cols">${tb.columns.map((c) => (c.key === 'PRI' ? '🔑 ' : c.key === 'MUL' ? '🔗 ' : '') + esc(c.name)).join('<br>')}</div></details>`).join('') : '<div class="small muted">(empty)</div>')).join('');
+        }).catch(() => { box.innerHTML = `<b>${t('schema')}</b><div class="warn">MySQL offline</div>`; });
+        return;
+      }
       if (!pgCtx) return;
       const tables = Engine.tableList(pgCtx.db); const groups = Object.assign({}, window.SCHEMA_GROUPS);
       const known = new Set(Object.values(groups).flat()); const mine = tables.filter((x) => !known.has(x.name)).map((x) => x.name);
@@ -416,6 +484,7 @@ ORDER BY courses DESC, s.student_id;`;
       }).join('')).join('');
     };
     drawSchema();
+    document.addEventListener('mode-changed', drawSchema);
     const examples = [
       ['SHOW TABLES', 'USE SchoolDB;\nSHOW TABLES;\nDESCRIBE Enrollments;'],
       ['JOIN ×3', 'SELECT s.full_name, c.title, e.enrolled_on\nFROM Students AS s\nJOIN Enrollments AS e ON e.student_id = s.student_id\nJOIN Courses AS c ON c.course_id = e.course_id\nORDER BY s.student_id;'],
@@ -562,6 +631,143 @@ ORDER BY courses DESC, s.student_id;`;
       <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(420px,1fr))">${CHEAT.map((c) => `<div class="card" style="margin:0"><h3 style="margin-top:0">${L(c.h)}</h3><pre class="code">${App.highlight(c.code, c.h.en.startsWith('Python') ? 'python' : 'sql')}</pre></div>`).join('')}</div>${footer()}`);
   }
 
+  // ---------------- Docker & DBeaver live lab ----------------
+  async function pageMysql() {
+    const sv = App.lang === 'sv';
+    const T = (en, s) => (sv ? s : en);
+    const code = (c, l) => `<pre class="code">${App.highlight(c, l || 'bash')}</pre>`;
+    h(`<h1>🐬 Docker & DBeaver ${T('live lab', 'livelabb')}</h1>
+      <p>${T('Run the course databases on a <b>real MySQL 8.4 server in Docker</b>, open the same data in <b>DBeaver</b>, and let this website talk to it. Everything you do here shows up in DBeaver and the other way round — like at work.',
+             'Kör kursdatabaserna på en <b>riktig MySQL 8.4-server i Docker</b>, öppna samma data i <b>DBeaver</b> och låt den här sajten prata med den. Allt du gör här syns i DBeaver och tvärtom – precis som i arbetslivet.')}</p>
+      <div class="card" id="mstatus"><span class="loading">${T('Checking the lab…', 'Kontrollerar labbet…')}</span></div>
+      <div class="diagram">${archSvg()}</div>
+
+      <h2>1 · ${T('Start the lab (once per computer start)', 'Starta labbet (en gång per datorstart)')}</h2>
+      <p>${T('Docker must be running. In a terminal:', 'Docker måste vara igång. I en terminal:')}</p>
+      ${code(`git clone https://github.com/Ray-max1111-000/databasteknik-study-lab.git   # ${T('first time only', 'bara första gången')}
+cd databasteknik-study-lab/docker
+docker compose up -d --build
+docker compose ps          # ${T('wait until mysql is "healthy"', 'vänta tills mysql är "healthy"')}`)}
+      <p class="small muted">${T('Stop with', 'Stoppa med')} <code>docker compose stop</code>. ${T('Data survives restarts (Docker volume). Start over completely:', 'Data finns kvar mellan omstarter (Docker-volym). Börja helt om:')} <code>docker compose down -v</code>.</p>
+      <p>${T('Then switch the top bar to', 'Byt sedan i toppen till')} <b>🐬 MySQL</b>. ${T('All lesson examples and the Playground now run on the real server. Workshops are still <i>graded</i> in the sandbox (it needs a fresh database per check), but get a "🐬 Try on MySQL" button.', 'Alla lektionsexempel och lekplatsen körs nu på riktiga servern. Workshops <i>rättas</i> fortfarande i sandlådan (den behöver en färsk databas per rättning) men får knappen ”🐬 Prova på MySQL”.')}</p>
+
+      <h2>2 · ${T('Connect DBeaver', 'Anslut DBeaver')}</h2>
+      <ol><li>${T('DBeaver → <b>Database → New Database Connection</b> → <b>MySQL</b> → Next.', 'DBeaver → <b>Database → New Database Connection</b> → <b>MySQL</b> → Next.')}</li>
+      <li>${T('Fill in:', 'Fyll i:')}</li></ol>
+      <table class="info"><tr><th>${T('Setting', 'Inställning')}</th><th>${T('Value', 'Värde')}</th></tr>
+        <tr><td>Server Host</td><td><code>127.0.0.1</code></td></tr><tr><td>Port</td><td><code>3330</code></td></tr>
+        <tr><td>Database</td><td>${T('leave empty (to see all databases)', 'lämna tomt (för att se alla databaser)')}</td></tr>
+        <tr><td>Username</td><td><code>student</code></td></tr><tr><td>Password</td><td><code>LocalStudent_2026!</code> <span class="small muted">(${T('local lab only', 'endast lokal labb')})</span></td></tr>
+        <tr><td>Driver properties</td><td><code>allowPublicKeyRetrieval = true</code>, <code>useSSL = false</code></td></tr></table>
+      <ol start="3"><li>${T('<b>Test Connection</b> (let DBeaver download the driver) → Finish. Expand the connection: SchoolDB, FootballDB, BankDB, SupportStudyDB and MyProjectDB.', '<b>Test Connection</b> (låt DBeaver hämta drivrutinen) → Finish. Expandera anslutningen: SchoolDB, FootballDB, BankDB, SupportStudyDB och MyProjectDB.')}</li>
+      <li>${T('ER diagram: right-click SchoolDB → <b>View Diagram</b>. Compare with Lesson 3!', 'ER-diagram: högerklicka SchoolDB → <b>View Diagram</b>. Jämför med lektion 3!')}</li></ol>
+      <div class="tip">${T('Your course Python labs (Lektion 7) work too: in <code>config.json</code> use host <code>127.0.0.1</code>, port <code>3330</code>, user <code>app_student</code> / <code>LocalApp_2026!</code> (or <code>app_bank</code> / <code>LocalBank_2026!</code> for bank.py).', 'Kursens Pythonlabbar (lektion 7) fungerar också: i <code>config.json</code> använd host <code>127.0.0.1</code>, port <code>3330</code>, användare <code>app_student</code> / <code>LocalApp_2026!</code> (eller <code>app_bank</code> / <code>LocalBank_2026!</code> för bank.py).')}</div>
+
+      <h2>3 · ${T('Live experiments', 'Liveexperiment')}</h2>
+      <div id="mlive"></div>${footer()}`);
+
+    const live = app.querySelector('#mlive');
+    const sidA = Remote.sid, sidB = Remote.sid + '-B';
+    const section = (title, intro, parts) => {
+      const c = document.createElement('div'); c.className = 'card'; c.innerHTML = `<h3 style="margin-top:0">${title}</h3><div>${intro}</div>`;
+      parts.forEach((p) => c.appendChild(p)); live.appendChild(c);
+    };
+    const R = (sql, sid, label) => App.runnerEl(sql, { forceMysql: true, sid, label, noDbReset: true });
+    const pair = (a, b) => { const d = document.createElement('div'); d.className = 'split'; d.appendChild(a); d.appendChild(b); return d; };
+    const note = (cls, html) => { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; return d; };
+
+    section('🔄 ' + T('A. Live sync: website ⇄ DBeaver', 'A. Livesynk: sajten ⇄ DBeaver'),
+      T('Insert a student here, then run <code>SELECT * FROM SchoolDB.Students;</code> in DBeaver (or press F5 on the table\'s Data tab). Change her email in DBeaver and run the SELECT here again.', 'Lägg in en student här, kör sedan <code>SELECT * FROM SchoolDB.Students;</code> i DBeaver (eller F5 på tabellens Data-flik). Ändra hennes e-post i DBeaver och kör SELECT här igen.'),
+      [R(`USE SchoolDB;
+INSERT INTO Students (full_name, email, started_on)
+VALUES ('Live Test', 'live@example.test', CURDATE());
+SELECT s.student_id, s.full_name, s.email, s.started_on
+FROM Students AS s ORDER BY s.student_id DESC LIMIT 3;`, sidA)]);
+
+    section('🔒 ' + T('B. Two connections: transaction isolation', 'B. Två anslutningar: transaktionsisolering'),
+      T('Each box is its <b>own MySQL connection</b> (like two apps). Run them in order: <b>A1</b> starts a transfer but does not commit → <b>B1</b> still sees the old balances (uncommitted changes are invisible to others) → <b>A2</b> COMMIT → <b>B1</b> again: now B sees them. DBeaver is a third connection: try its SELECT between A1 and A2.', 'Varje ruta är en <b>egen MySQL-anslutning</b> (som två appar). Kör i ordning: <b>A1</b> startar en överföring men committar inte → <b>B1</b> ser fortfarande gamla saldon (ej committade ändringar syns inte för andra) → <b>A2</b> COMMIT → <b>B1</b> igen: nu ser B dem. DBeaver är en tredje anslutning: prova dess SELECT mellan A1 och A2.'),
+      [pair(R(`-- A1
+USE BankDB;
+START TRANSACTION;
+UPDATE Accounts SET balance = balance - 125.00 WHERE account_id = 1;
+UPDATE Accounts SET balance = balance + 125.00 WHERE account_id = 2;
+SELECT account_id, balance FROM Accounts;   -- A sees its own changes`, sidA, T('connection A', 'anslutning A')),
+        R(`-- B1
+USE BankDB;
+SELECT account_id, balance FROM Accounts;`, sidB, T('connection B', 'anslutning B'))),
+      R(`-- A2  (or ROLLBACK; to undo)
+COMMIT;`, sidA, T('connection A', 'anslutning A'))]);
+
+    section('⏳ ' + T('C. Two writers: row locks and lock wait timeout', 'C. Två skrivare: radlås och lock wait timeout'),
+      T('<b>A</b> updates account 1 inside a transaction and holds the row lock. <b>B</b> tries to update the same row: it waits, and after 5 seconds gets <b>Error 1205 (lock wait timeout)</b>. Finish A with COMMIT/ROLLBACK and run B again — now it goes through. This is why the course\'s bank.py locks rows with <code>SELECT … FOR UPDATE</code> in a fixed order.', '<b>A</b> uppdaterar konto 1 i en transaktion och håller radlåset. <b>B</b> försöker uppdatera samma rad: den väntar och får efter 5 sekunder <b>fel 1205 (lock wait timeout)</b>. Avsluta A med COMMIT/ROLLBACK och kör B igen – nu går den igenom. Därför låser kursens bank.py rader med <code>SELECT … FOR UPDATE</code> i fast ordning.'),
+      [pair(R(`USE BankDB;
+START TRANSACTION;
+SELECT balance FROM Accounts WHERE account_id = 1 FOR UPDATE;
+UPDATE Accounts SET balance = balance - 10 WHERE account_id = 1;
+-- now run B, then come back and:  ROLLBACK;`, sidA, T('connection A', 'anslutning A')),
+        R(`USE BankDB;
+SET SESSION innodb_lock_wait_timeout = 5;
+UPDATE Accounts SET balance = balance + 10 WHERE account_id = 1;`, sidB, T('connection B', 'anslutning B'))),
+      R('ROLLBACK;', sidA, T('connection A', 'anslutning A'))]);
+
+    section('🛡️ ' + T('D. Real privileges: an account that may only read one view', 'D. Riktiga behörigheter: ett konto som bara får läsa en vy'),
+      T('Creates a view and the user <code>report_reader</code>. Then make a <b>new DBeaver connection</b> as <code>report_reader</code> / <code>Reader_2026!</code> (port 3330): <code>SELECT * FROM SchoolDB.v_CourseStatistics;</code> works, <code>SELECT * FROM SchoolDB.Students;</code> gives <b>Error 1142 (SELECT command denied)</b>. Least privilege, for real.', 'Skapar en vy och användaren <code>report_reader</code>. Gör sedan en <b>ny DBeaver-anslutning</b> som <code>report_reader</code> / <code>Reader_2026!</code> (port 3330): <code>SELECT * FROM SchoolDB.v_CourseStatistics;</code> fungerar, <code>SELECT * FROM SchoolDB.Students;</code> ger <b>fel 1142 (SELECT command denied)</b>. Minsta behörighet, på riktigt.'),
+      [R(`USE SchoolDB;
+-- DEFINER security: the reader needs rights on the VIEW only, not on the base tables
+CREATE OR REPLACE SQL SECURITY DEFINER VIEW v_CourseStatistics AS
+SELECT c.course_id AS CourseID, c.title, COUNT(e.student_id) AS student_count
+FROM Courses AS c LEFT JOIN Enrollments AS e ON e.course_id = c.course_id
+GROUP BY c.course_id, c.title;
+
+CREATE USER IF NOT EXISTS 'report_reader'@'%' IDENTIFIED BY 'Reader_2026!';
+GRANT SELECT ON SchoolDB.v_CourseStatistics TO 'report_reader'@'%';
+SHOW GRANTS FOR 'report_reader'@'%';
+-- clean up later:  DROP USER 'report_reader'@'%';`, sidA)]);
+
+    section('⚡ ' + T('E. Real EXPLAIN ANALYZE and an index', 'E. Riktig EXPLAIN ANALYZE och ett index'),
+      T('Run the whole box. Compare <code>type</code>/<code>key</code>/<code>rows</code> before and after the index, and the real timings in EXPLAIN ANALYZE.', 'Kör hela rutan. Jämför <code>type</code>/<code>key</code>/<code>rows</code> före och efter indexet, och de verkliga tiderna i EXPLAIN ANALYZE.'),
+      [R(`USE SupportStudyDB;
+EXPLAIN SELECT t.ticket_id FROM Tickets AS t WHERE t.status = 'open' AND t.created_at < '2026-12-05';
+CREATE INDEX idx_tickets_status_created ON Tickets (status, created_at);
+EXPLAIN SELECT t.ticket_id FROM Tickets AS t WHERE t.status = 'open' AND t.created_at < '2026-12-05';
+EXPLAIN ANALYZE SELECT t.ticket_id FROM Tickets AS t WHERE t.status = 'open' AND t.created_at < '2026-12-05';
+DROP INDEX idx_tickets_status_created ON Tickets;`, sidA)]);
+
+    section('🎓 ' + T('F. Your project: MyProjectDB', 'F. Ditt projekt: MyProjectDB'),
+      T('An empty database that the Reset button never touches. Paste your project\'s CREATE TABLE script, test data and queries here or in DBeaver, and point your Python program at port 3330.', 'En tom databas som Återställ-knappen aldrig rör. Klistra in projektets CREATE TABLE-skript, testdata och frågor här eller i DBeaver, och peka ditt Pythonprogram på port 3330.'),
+      [R(`USE MyProjectDB;
+SHOW TABLES;`, sidA)]);
+
+    const rb = document.createElement('div'); rb.className = 'controls';
+    rb.innerHTML = `<button class="btn">⟲ ${T('Reset the course databases in MySQL', 'Återställ kursdatabaserna i MySQL')}</button><span class="small muted">${T('Re-creates SchoolDB, FootballDB, BankDB, SupportStudyDB. MyProjectDB is kept.', 'Återskapar SchoolDB, FootballDB, BankDB, SupportStudyDB. MyProjectDB behålls.')}</span>`;
+    rb.querySelector('button').onclick = async () => { rb.querySelector('button').disabled = true; try { await Remote.reset(); alertBox('✓ Reset'); } catch (e) { alertBox(esc(e.message)); } rb.querySelector('button').disabled = false; };
+    live.appendChild(rb);
+
+    const st = app.querySelector('#mstatus');
+    const drawStatus = () => {
+      if (!st.isConnected) return;
+      st.innerHTML = Remote.online
+        ? `<span class="dot on"></span> <b>${T('MySQL lab is running', 'MySQL-labbet är igång')}</b> · ${esc(Remote.version)} · API http://127.0.0.1:8787 · ${T('mode', 'läge')}: <b>${App.mode === 'mysql' ? '🐬 MySQL' : '🧪 Sandbox'}</b> ${App.mode !== 'mysql' ? `<button class="btn small primary" id="tomysql">${T('Switch to MySQL mode', 'Byt till MySQL-läge')}</button>` : ''}`
+        : `<span class="dot off"></span> <b>${T('MySQL lab not reachable', 'MySQL-labbet nås inte')}</b> — ${T('start it with step 1. (The experiments below need it.)', 'starta det med steg 1. (Experimenten nedan kräver det.)')} <button class="btn small" id="recheck">${T('Check again', 'Kontrollera igen')}</button>`;
+      const b1 = st.querySelector('#tomysql'); if (b1) b1.onclick = () => App.setMode('mysql');
+      const b2 = st.querySelector('#recheck'); if (b2) b2.onclick = () => Remote.check();
+    };
+    document.addEventListener('remote-status', drawStatus);
+    document.addEventListener('mode-changed', drawStatus);
+    drawStatus(); Remote.check();
+  }
+  function archSvg() {
+    const b = (x, w, t1, t2, col) => `<rect x="${x}" y="20" width="${w}" height="70" rx="10" fill="var(--panel)" stroke="${col}" stroke-width="2"/><text x="${x + w / 2}" y="50" text-anchor="middle" font-weight="700" font-size="14" fill="currentColor">${t1}</text><text x="${x + w / 2}" y="72" text-anchor="middle" font-size="11" fill="var(--muted)">${t2}</text>`;
+    const arrow = (x1, x2, label) => `<line x1="${x1}" y1="55" x2="${x2}" y2="55" stroke="currentColor" stroke-width="1.5" marker-end="url(#ah)" marker-start="url(#ah2)"/><text x="${(x1 + x2) / 2}" y="45" text-anchor="middle" font-size="10" fill="var(--muted)">${label}</text>`;
+    return `<svg viewBox="0 0 760 140" xmlns="http://www.w3.org/2000/svg" style="color:var(--text);font-family:system-ui;max-width:760px">
+      <defs><marker id="ah" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"/></marker><marker id="ah2" markerWidth="8" markerHeight="8" refX="1" refY="4" orient="auto"><path d="M8,0 L0,4 L8,8 z" fill="currentColor"/></marker></defs>
+      ${b(10, 170, 'Study website', 'browser', 'var(--accent)')}${arrow(182, 268, 'HTTP :8787')}
+      ${b(270, 150, 'Lab API', 'Docker · Python', 'var(--warn)')}${arrow(422, 508, 'SQL')}
+      ${b(510, 140, 'MySQL 8.4', 'Docker · :3330', '#00758f')}      <rect x="300" y="100" width="190" height="34" rx="8" fill="var(--panel)" stroke="var(--good)" stroke-width="2"/><text x="395" y="122" text-anchor="middle" font-weight="700" font-size="13" fill="currentColor">DBeaver / Python</text>
+      <line x1="492" y1="117" x2="575" y2="92" stroke="currentColor" stroke-width="1.5" marker-end="url(#ah)"/><text x="560" y="122" font-size="10" fill="var(--muted)">JDBC :3330</text>
+    </svg>`;
+  }
+
   // ---------------- router ----------------
   function route() {
     const hash = location.hash || '#/';
@@ -582,6 +788,7 @@ ORDER BY courses DESC, s.student_id;`;
       case 'flashcards': pageFlash(); break;
       case 'project': pageProject(); break;
       case 'cheatsheet': pageCheat(); break;
+      case 'mysql': pageMysql(); break;
       default: pageHome();
     }
     window.scrollTo(0, 0);

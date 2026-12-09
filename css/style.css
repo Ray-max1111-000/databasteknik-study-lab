@@ -33,6 +33,15 @@ p { margin: .5em 0 .9em; }
 .lang-toggle { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .lang-toggle button { border: 0; background: transparent; color: var(--muted); padding: 5px 11px; cursor: pointer; font-weight: 600; }
 .lang-toggle button.active { background: var(--accent); color: #fff; }
+.mode-toggle { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.mode-toggle button { border: 0; background: transparent; color: var(--muted); padding: 5px 10px; cursor: pointer; font-weight: 600; font-size: .85rem; display: inline-flex; align-items: center; gap: 4px; }
+.mode-toggle button.active { background: var(--good); color: #fff; }
+.mode-toggle button[data-mode="mysql"].active { background: #00758f; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.dot.on { background: #4ade80; box-shadow: 0 0 6px #4ade80; } .dot.off { background: var(--bad); }
+.engine-badge { font-size: .75rem; padding: 2px 8px; border-radius: 99px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
+.engine-badge.mysql { background: #00758f; color: #fff; border-color: #00758f; }
+@media (max-width: 520px) { .mode-toggle .ml { display: none; } }
 .menu-btn { display: none; border: 0; background: transparent; font-size: 1.4rem; color: var(--text); cursor: pointer; }
 
 /* layout */

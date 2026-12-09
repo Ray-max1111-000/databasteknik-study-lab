@@ -1,0 +1,45 @@
+# Local course lab: real MySQL 8.4 with SchoolDB, FootballDB, BankDB and SupportStudyDB
+# + a tiny API so the study website can run SQL against it ("Real MySQL" mode).
+#
+#   cd docker
+#   docker compose up -d --build
+#
+# MySQL:  127.0.0.1:3330  (DBeaver: user student / LocalStudent_2026!)
+# API:    http://127.0.0.1:8787
+# Both use the host network but listen on 127.0.0.1 only, so nothing is reachable from other computers.
+# (Host networking avoids Docker's bridge/NAT, which a firewall such as UFW can block.)
+# Passwords below are for this LOCAL lab only, same style as the course lab packages.
+services:
+  mysql:
+    image: mysql:8.4
+    network_mode: host
+    command: ["--port=3330", "--bind-address=127.0.0.1", "--mysqlx=OFF"]
+    environment:
+      MYSQL_ROOT_PASSWORD: LocalRoot_2026!
+    volumes:
+      - lab_mysql_data:/var/lib/mysql
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-P", "3330", "-uroot", "-pLocalRoot_2026!"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  api:
+    build: ./api
+    network_mode: host
+    environment:
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3330"
+      DB_USER: root
+      DB_PASSWORD: LocalRoot_2026!
+      INIT_DIR: /init
+      BIND: 127.0.0.1
+    volumes:
+      - ./init:/init:ro
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+volumes:
+  lab_mysql_data:

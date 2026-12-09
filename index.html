@@ -13,6 +13,9 @@
     <a href="#/" class="brand"><span class="logo">🗄️</span> <span data-i18n="brand">Databasteknik Study Lab</span></a>
     <div class="top-right">
       <span class="countdown" id="countdown"></span>
+      <div class="mode-toggle" role="group" aria-label="SQL engine" id="modeToggle">
+        <button data-mode="sandbox" title="SQL runs in your browser">🧪 <span class="ml">Sandbox</span></button><button data-mode="mysql" title="SQL runs on the real MySQL in Docker">🐬 <span class="ml">MySQL</span> <span class="dot" id="mysqlDot"></span></button>
+      </div>
       <div class="lang-toggle" role="group" aria-label="Language">
         <button data-lang="en">EN</button><button data-lang="sv">SV</button>
       </div>
@@ -24,6 +27,7 @@
   </div>
   <script src="js/data/seed.js"></script>
   <script src="js/sqlengine.js"></script>
+  <script src="js/remote.js"></script>
   <script src="js/i18n.js"></script>
   <script src="js/data/lessons.js"></script>
   <script src="js/data/lessons2.js"></script>
