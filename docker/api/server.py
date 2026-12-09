@@ -27,6 +27,7 @@ DB = dict(host=os.environ.get("DB_HOST", "127.0.0.1"), port=int(os.environ.get("
 INIT_DIR = os.environ.get("INIT_DIR", "/init")
 RESET_FILES = ["01_schooldb.sql", "02_footballdb.sql", "03_bankdb.sql", "04_supportstudydb.sql", "09_users.sql"]
 ALLOWED_ORIGIN = re.compile(r"^(https://ray-max1111-000\.github\.io|https?://(localhost|127\.0\.0\.1)(:\d+)?)$")
+SITE_DIR = os.environ.get("SITE_DIR", "/site")
 MAX_ROWS = 2000
 IDLE_SECONDS = 1800
 
@@ -212,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True, "version": v})
             if path == "/schema":
                 return self.reply(200, schema())
-            self.reply(404, {"error": "not found"})
+            return self.serve_static(path)
         except Exception as e:  # noqa: BLE001
             self.reply(500, {"ok": False, "error": str(e)})
 
@@ -230,6 +231,25 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not found"})
         except Exception as e:  # noqa: BLE001
             self.reply(500, {"ok": False, "error": str(e)})
+
+    # The website itself is served from the same address, so the browser never needs
+    # cross-site access to a local service (which browsers restrict for public sites).
+    def serve_static(self, path):
+        root = os.path.realpath(SITE_DIR)
+        rel = "index.html" if path in ("", "/") else path.lstrip("/")
+        full = os.path.realpath(os.path.join(root, rel))
+        if not full.startswith(root + os.sep) or not os.path.isfile(full) or "/docker/" in full[len(root):] + "/":
+            return self.reply(404, {"error": "not found"})
+        ctype = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".md": "text/markdown",
+                 ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json"}.get(os.path.splitext(full)[1], "application/octet-stream")
+        with open(full, "rb") as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith("text") else ""))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, fmt, *args):
         print("%s %s" % (self.command, self.path))

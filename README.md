@@ -37,7 +37,8 @@ cd docker
 docker compose up -d --build
 ```
 
-- Switch the site's top bar to **🐬 MySQL**: lesson examples and the Playground now run on the real server.
+- Open the site **through the lab: http://127.0.0.1:8787** (browsers don't let the public github.io page reach your own computer),
+  then switch the top bar to **🐬 MySQL**: lesson examples and the Playground now run on the real server.
   The **Docker & DBeaver** page has live two-connection demos (isolation, row locks, GRANT, EXPLAIN ANALYZE).
 - **DBeaver:** MySQL · host `127.0.0.1` · port `3330` · user `student` · password `LocalStudent_2026!`
   · driver properties `allowPublicKeyRetrieval=true`, `useSSL=false`.

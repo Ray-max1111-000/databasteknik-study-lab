@@ -45,7 +45,9 @@
     if (m === 'mysql' && !(await Remote.check())) {
       App.mode = 'sandbox'; localStorage.setItem('mode', 'sandbox'); drawMode();
       if (location.hash !== '#/mysql') location.hash = '#/mysql';
-      alertBox(App.lang === 'sv' ? '🐬 MySQL-labbet svarar inte. Starta Docker enligt stegen nedan och försök igen.' : '🐬 The MySQL lab is not answering. Start Docker with the steps below and try again.');
+      alertBox(App.lang === 'sv'
+        ? `🐬 MySQL-labbet nås inte härifrån. Starta Docker (steg 1 nedan) och öppna sedan sajten via labbet: <a href="${LAB_URL}">${LAB_URL}</a> – webbläsare blockerar publika sajter från att nå tjänster på din egen dator.`
+        : `🐬 The MySQL lab can't be reached from here. Start Docker (step 1 below), then open the site through the lab: <a href="${LAB_URL}">${LAB_URL}</a> — browsers block public websites from reaching services on your own computer.`);
       return;
     }
     App.mode = m; localStorage.setItem('mode', m); drawMode();
@@ -649,6 +651,7 @@ cd databasteknik-study-lab/docker
 docker compose up -d --build
 docker compose ps          # ${T('wait until mysql is "healthy"', 'vänta tills mysql är "healthy"')}`)}
       <p class="small muted">${T('Stop with', 'Stoppa med')} <code>docker compose stop</code>. ${T('Data survives restarts (Docker volume). Start over completely:', 'Data finns kvar mellan omstarter (Docker-volym). Börja helt om:')} <code>docker compose down -v</code>.</p>
+      <div class="exam">${T('Then open the site <b>through the lab</b>:', 'Öppna sedan sajten <b>via labbet</b>:')} <a href="${LAB_URL}"><b>${LAB_URL}</b></a> — ${T('the same site, but served by your Docker lab, so it is allowed to talk to MySQL. (The public github.io link always works in Sandbox mode, but browsers block public sites from reaching your own computer.)', 'samma sajt, men levererad av ditt Docker-labb, så den får prata med MySQL. (Den publika github.io-länken fungerar alltid i sandlådeläge, men webbläsare blockerar publika sajter från att nå din egen dator.)')}</div>
       <p>${T('Then switch the top bar to', 'Byt sedan i toppen till')} <b>🐬 MySQL</b>. ${T('All lesson examples and the Playground now run on the real server. Workshops are still <i>graded</i> in the sandbox (it needs a fresh database per check), but get a "🐬 Try on MySQL" button.', 'Alla lektionsexempel och lekplatsen körs nu på riktiga servern. Workshops <i>rättas</i> fortfarande i sandlådan (den behöver en färsk databas per rättning) men får knappen ”🐬 Prova på MySQL”.')}</p>
 
       <h2>2 · ${T('Connect DBeaver', 'Anslut DBeaver')}</h2>

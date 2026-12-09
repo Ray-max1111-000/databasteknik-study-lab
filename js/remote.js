@@ -1,6 +1,9 @@
 // Client for the local Docker lab API (docker/api/server.py) — "Real MySQL" mode.
 (function () {
-  const base = () => localStorage.getItem('apiBase') || 'http://127.0.0.1:8787';
+  // When the site is opened from the Docker lab itself (http://127.0.0.1:8787) the API is same-origin.
+  const base = () => (location.port === '8787' ? location.origin : (localStorage.getItem('apiBase') || 'http://127.0.0.1:8787'));
+  window.LAB_URL = 'http://127.0.0.1:8787/';
+  window.IS_LAB_ORIGIN = location.port === '8787';
   let sid = sessionStorage.getItem('labSid');
   if (!sid) { sid = 'web-' + Math.random().toString(36).slice(2, 10); sessionStorage.setItem('labSid', sid); }
 

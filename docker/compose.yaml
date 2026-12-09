@@ -5,7 +5,7 @@
 #   docker compose up -d --build
 #
 # MySQL:  127.0.0.1:3330  (DBeaver: user student / LocalStudent_2026!)
-# API:    http://127.0.0.1:8787
+# Website + API:  http://127.0.0.1:8787   (open this to use "Real MySQL" mode)
 # Both use the host network but listen on 127.0.0.1 only, so nothing is reachable from other computers.
 # (Host networking avoids Docker's bridge/NAT, which a firewall such as UFW can block.)
 # Passwords below are for this LOCAL lab only, same style as the course lab packages.
@@ -35,8 +35,10 @@ services:
       DB_PASSWORD: LocalRoot_2026!
       INIT_DIR: /init
       BIND: 127.0.0.1
+      SITE_DIR: /site
     volumes:
       - ./init:/init:ro
+      - ..:/site:ro          # the study website itself -> http://127.0.0.1:8787
     depends_on:
       mysql:
         condition: service_healthy
